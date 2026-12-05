@@ -1,0 +1,519 @@
+{
+  "name": "SmartBiz AI - Restaurant Order Intake (Starter)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smartbiz-restaurant-order",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c870d353-252e-452e-83d6-20fff5e333e9",
+      "name": "Incoming Order Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        100
+      ],
+      "webhookId": "3ceaa673-0957-4f14-9fe1-d6c5aa9c5380"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Accepts a normalized order message. WhatsApp Cloud API can be connected to this webhook later.\n// Test payload:\n// { \"customer_name\":\"Ali\", \"phone\":\"+923001234567\", \"message\":\"I want 2 chicken burgers\",\n//   \"address\":\"Gulshan, Karachi\", \"source\":\"manual-test\" }\nconst body = $json.body ?? $json;\nconst message = body.message ?? body.text ?? \"\";\nconst phone = body.phone ?? body.from ?? \"\";\nconst customerName = body.customer_name ?? body.name ?? \"Customer\";\nif (!message || !phone) {\n  return [{ json: { valid: false, error: \"Required fields: message and phone\", original: body } }];\n}\nreturn [{ json: {\n  valid: true,\n  customer_name: customerName,\n  phone,\n  message,\n  address: body.address ?? \"\",\n  source: body.source ?? \"webhook\",\n  received_at: new Date().toISOString()\n} }];"
+      },
+      "id": "1c0d01ba-d9d3-4f27-8750-854d1a9f7051",
+      "name": "Normalize Incoming Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ffe1e46e-bb0d-4638-9fc4-1ccfca416640",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f1f61916-bb0a-45bf-bf7c-29b6ebff1058",
+      "name": "Input Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -450,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.x.ai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer REPLACE_WITH_XAI_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'grok-3-mini', temperature: 0.1, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'You are an order extraction assistant for a restaurant in Pakistan. Extract the customer order into strict JSON only. Do not invent prices or availability. Return keys: customer_reply, items (array of objects with product_name and quantity), needs_clarification (boolean), clarification_question, order_summary. If the message is not an order or lacks enough detail, set needs_clarification true. Never claim an order is confirmed. Currency is PKR.' }, { role: 'user', content: 'Customer: ' + $node[\"Normalize Incoming Message\"].json.customer_name + '\\\\nPhone: ' + $node[\"Normalize Incoming Message\"].json.phone + '\\\\nMessage: ' + $node[\"Normalize Incoming Message\"].json.message } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "e92eef6c-0116-4b89-a5b2-f9fe36756ff4",
+      "name": "Grok - Extract Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Grok's JSON response and prepare a safe order record.\n// Prices are deliberately not guessed. Add a verified Products-sheet lookup before production billing.\nconst raw = $json.choices?.[0]?.message?.content ?? $json.body?.choices?.[0]?.message?.content ?? \"\";\nlet parsed;\ntry { parsed = typeof raw === \"string\" ? JSON.parse(raw) : raw; }\ncatch (e) { parsed = { needs_clarification: true, clarification_question: \"Sorry, I could not understand that order. Please send the items and quantities again.\", items: [] }; }\nconst inbound = $('Normalize Incoming Message').first().json;\nconst items = Array.isArray(parsed.items) ? parsed.items : [];\nconst needs = parsed.needs_clarification === true || items.length === 0;\nconst safeItems = items.map(i => ({\n  product_name: String(i.product_name ?? \"\").trim(),\n  quantity: Math.max(1, Number(i.quantity) || 1)\n})).filter(i => i.product_name);\nreturn [{ json: {\n  customer_name: inbound.customer_name,\n  phone: inbound.phone,\n  address: inbound.address,\n  original_message: inbound.message,\n  source: inbound.source,\n  received_at: inbound.received_at,\n  needs_clarification: needs,\n  customer_reply: parsed.customer_reply ?? \"\",\n  clarification_question: parsed.clarification_question ?? \"Please clarify the items and quantities.\",\n  items: safeItems,\n  order_summary: parsed.order_summary ?? \"\",\n  order_status: \"Needs review\",\n  payment_method: \"Cash on delivery\",\n  order_id: \"SB-\" + Date.now()\n} }];"
+      },
+      "id": "345cc58b-91e1-444f-908e-0524ca82570a",
+      "name": "Parse AI Order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "40de6380-89dd-4e40-903a-14eb33c80cb9",
+              "leftValue": "={{ $json.needs_clarification }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1e8b4590-682f-4f13-a907-37724e784676",
+      "name": "Needs Clarification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, status: 'needs_clarification', customer_reply: $json.clarification_question, order_id: $json.order_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "0db9f065-9af8-4ca1-b24f-5a26e5056592",
+      "name": "Respond - Clarification Needed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        540,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Safety gate: this workflow does not mark orders confirmed or calculate totals.\nconst j = $json;\nreturn [{ json: {\n  order_id: j.order_id,\n  created_at: new Date().toISOString(),\n  customer_name: j.customer_name,\n  phone: j.phone,\n  address: j.address,\n  items_json: JSON.stringify(j.items),\n  original_message: j.original_message,\n  order_summary: j.order_summary,\n  payment_method: j.payment_method,\n  status: \"Pending manual price/stock verification\",\n  total_pkr: \"\",\n  source: j.source\n} }];"
+      },
+      "id": "626cf756-86f3-4264-a15d-878ba1e9b553",
+      "name": "Prepare Pending Order Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        540,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Orders",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "order_id": "={{ $json.order_id }}",
+            "created_at": "={{ $json.created_at }}",
+            "customer_name": "={{ $json.customer_name }}",
+            "phone": "={{ $json.phone }}",
+            "address": "={{ $json.address }}",
+            "items_json": "={{ $json.items_json }}",
+            "original_message": "={{ $json.original_message }}",
+            "order_summary": "={{ $json.order_summary }}",
+            "payment_method": "={{ $json.payment_method }}",
+            "status": "={{ $json.status }}",
+            "total_pkr": "={{ $json.total_pkr }}",
+            "source": "={{ $json.source }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "order_id",
+              "displayName": "order_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "customer_name",
+              "displayName": "customer_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "address",
+              "displayName": "address",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items_json",
+              "displayName": "items_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "original_message",
+              "displayName": "original_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "order_summary",
+              "displayName": "order_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payment_method",
+              "displayName": "payment_method",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total_pkr",
+              "displayName": "total_pkr",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4dc03d37-a6ea-4bdf-9dda-f3571b4bc460",
+      "name": "Google Sheets - Append Pending Order",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        800,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "REPLACE_WITH_OWNER_GMAIL",
+        "subject": "={{ 'New restaurant order ' + $json.order_id + ' - pending review' }}",
+        "emailType": "text",
+        "message": "={{ 'A new order was received and saved as pending manual verification.\\\\n\\\\nOrder ID: ' + $json.order_id + '\\\\nCustomer: ' + $json.customer_name + '\\\\nPhone: ' + $json.phone + '\\\\nItems: ' + $json.items_json + '\\\\nAddress: ' + $json.address + '\\\\nPayment: Cash on delivery\\\\nStatus: Pending manual price/stock verification' }}",
+        "options": {}
+      },
+      "id": "7c514671-f3a3-42a2-b148-25a6af001469",
+      "name": "Gmail - Notify Restaurant Owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1060,
+        100
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, status: 'pending_manual_review', order_id: $('Prepare Pending Order Record').first().json.order_id, message: 'Order details received. The restaurant will verify price and availability before confirming.' } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "8ae1dba7-2300-411d-9833-43270ba83334",
+      "name": "Respond - Order Saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "b452aba7-a977-49a0-a040-8a7dd6042fc2",
+      "name": "Respond - Invalid Input",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -200,
+        250
+      ]
+    }
+  ],
+  "connections": {
+    "Incoming Order Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Incoming Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Incoming Message": {
+      "main": [
+        [
+          {
+            "node": "Input Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Grok - Extract Order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Invalid Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Grok - Extract Order": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Order": {
+      "main": [
+        [
+          {
+            "node": "Needs Clarification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Clarification?": {
+      "main": [
+        [
+          {
+            "node": "Respond - Clarification Needed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Pending Order Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Pending Order Record": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Append Pending Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Append Pending Order": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Notify Restaurant Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Notify Restaurant Owner": {
+      "main": [
+        [
+          {
+            "node": "Respond - Order Saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi"
+  },
+  "versionId": "78938d15-693e-4396-807c-dbff7f9b9694",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
